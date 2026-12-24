@@ -1,0 +1,778 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>FPV // 5.8 GHz Strike</title>
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      overflow: hidden; background: #0b0f12; color: #e8f1f5;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace;
+      touch-action: none;
+    }
+    canvas { display: block; width: 100%; height: 100%; }
+
+    .overlay {
+      position: fixed; inset: 0; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; padding: 24px;
+      background: radial-gradient(circle at 50% 35%, rgba(22, 34, 42, 0.88), rgba(8, 12, 16, 0.96));
+      z-index: 20; text-align: center;
+    }
+    .overlay.hidden { display: none; }
+    .badge {
+      font-size: 11px; letter-spacing: 2px; text-transform: uppercase;
+      color: #6ef3a5; border: 1px solid rgba(110,243,165,0.35);
+      padding: 4px 10px; border-radius: 999px; margin-bottom: 12px;
+    }
+    h1 { margin: 0 0 8px; font-size: clamp(28px, 6vw, 44px); letter-spacing: 1px; }
+    .sub { max-width: 520px; color: #a7bac4; font-size: 14px; line-height: 1.45; margin-bottom: 20px; }
+    .legend {
+      display: grid; grid-template-columns: repeat(2, minmax(140px, 1fr));
+      gap: 8px 14px; max-width: 520px; width: 100%; margin-bottom: 22px; font-size: 12px; text-align: left;
+    }
+    .legend div { background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); padding: 8px 10px; border-radius: 8px; }
+    .btn {
+      background: linear-gradient(135deg, #27d17f, #139a5b); color: #04130b;
+      border: 0; border-radius: 12px; padding: 14px 32px; font-size: 16px; font-weight: 800;
+      letter-spacing: 1px; cursor: pointer; box-shadow: 0 8px 28px rgba(39,209,127,0.32);
+    }
+    .btn:active { transform: scale(0.97); }
+
+    .hud {
+      position: fixed; inset: 0; pointer-events: none; z-index: 10;
+      padding: max(10px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 12px max(12px, env(safe-area-inset-left));
+    }
+    .hud-top { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .pill {
+      background: rgba(10, 16, 22, 0.72); border: 1px solid rgba(255,255,255,0.14);
+      backdrop-filter: blur(6px); border-radius: 10px; padding: 6px 11px; font-size: 12px; font-weight: 700;
+    }
+    .pill span { color: #6ef3a5; }
+    .top-actions { display: flex; gap: 6px; pointer-events: auto; }
+    .icon-btn {
+      background: rgba(10, 16, 22, 0.78); color: #e8f1f5; border: 1px solid rgba(255,255,255,0.18);
+      border-radius: 10px; padding: 6px 10px; font-size: 12px; font-weight: 700; cursor: pointer;
+    }
+
+    .controls {
+      position: fixed; inset: 0; pointer-events: none; z-index: 12;
+    }
+    .stick-zone {
+      position: fixed; left: max(16px, env(safe-area-inset-left)); bottom: max(18px, env(safe-area-inset-bottom));
+      width: 146px; height: 146px; border-radius: 50%;
+      background: rgba(255,255,255,0.06); border: 1.5px solid rgba(255,255,255,0.22);
+      pointer-events: auto; touch-action: none;
+    }
+    .stick-knob {
+      position: absolute; left: 50%; top: 50%; width: 58px; height: 58px; margin: -29px;
+      border-radius: 50%; background: rgba(110,243,165,0.35); border: 2px solid #6ef3a5;
+      transform: translate(0, 0); pointer-events: none;
+    }
+    .action-stack {
+      position: fixed; right: max(16px, env(safe-area-inset-right)); bottom: max(20px, env(safe-area-inset-bottom));
+      display: flex; flex-direction: column; gap: 10px; pointer-events: auto;
+    }
+    .act-btn {
+      width: 96px; height: 54px; border-radius: 14px; border: 1.5px solid rgba(255,255,255,0.24);
+      font-weight: 800; font-size: 13px; letter-spacing: 0.6px; color: #fff;
+      background: rgba(16, 24, 32, 0.8); backdrop-filter: blur(6px); touch-action: none;
+    }
+    .act-btn.boost { border-color: #4cc9f0; color: #90e0ef; }
+    .act-btn.dive { border-color: #ff595e; color: #ff9aa2; }
+    .act-btn.active { transform: scale(0.94); filter: brightness(1.3); }
+
+    .toast {
+      position: fixed; top: 58px; left: 50%; transform: translateX(-50%);
+      background: rgba(12, 18, 24, 0.88); border: 1px solid rgba(110,243,165,0.45);
+      color: #e8f1f5; padding: 6px 14px; border-radius: 999px; font-size: 12px; font-weight: 700;
+      z-index: 15; opacity: 0; transition: opacity 0.2s; pointer-events: none;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <canvas id="game"></canvas>
+
+  <div class="hud">
+    <div class="hud-top">
+      <div class="pill">ВОЛНА <span id="hudWave">1</span> · ОЧКИ <span id="hudScore">0</span></div>
+      <div class="pill">ЦЕЛИ <span id="hudLeft">0</span> · ВРЕМЯ <span id="hudTime">75</span>s</div>
+      <div class="top-actions">
+        <button class="icon-btn" id="btnSound">ЗВУК: ВКЛ</button>
+        <button class="icon-btn" id="btnRestart">СБРОС</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast">ВОЛНА 1</div>
+
+  <div class="controls" id="controls">
+    <div class="stick-zone" id="stickZone">
+      <div class="stick-knob" id="stickKnob"></div>
+    </div>
+    <div class="action-stack">
+      <button class="act-btn boost" id="btnBoost">BOOST</button>
+      <button class="act-btn dive" id="btnDive">DIVE</button>
+    </div>
+  </div>
+
+  <div class="overlay" id="menu">
+    <div class="badge">FPV STRIKE // 5.8 GHz</div>
+    <h1>FPV STRIKE HD</h1>
+    <p class="sub">
+      Охота на позиции противника в реальном времени. Веди дрон левым стиком (или WASD/стрелками), жми <b>BOOST</b> для виражей и <b>DIVE</b> для пикирования в цель.
+    </p>
+    <div class="legend">
+      <div><b>ТАНК</b> — 250 очков, броня, дым</div>
+      <div><b>АРТА</b> — 200 очков, бьёт залпами</div>
+      <div><b>ОКОП</b> — 150 очков, укрытие</div>
+      <div><b>СОЛДАТ</b> — 100 очков, мобильная цель</div>
+    </div>
+    <button class="btn" id="btnStart">ЗАПУСК</button>
+  </div>
+
+  <div class="overlay hidden" id="endScreen">
+    <div class="badge" id="endBadge">МИССИЯ ЗАВЕРШЕНА</div>
+    <h1 id="endTitle">ПОБЕДА</h1>
+    <p class="sub" id="endStats">Очки: 0 · Уничтожено: 0</p>
+    <button class="btn" id="btnAgain">ЕЩЁ ВЫЛЕТ</button>
+  </div>
+
+  <script>
+    (() => {
+      const canvas = document.getElementById('game');
+      const ctx = canvas.getContext('2d', { alpha: false });
+
+      const ui = {
+        menu: document.getElementById('menu'),
+        end: document.getElementById('endScreen'),
+        endBadge: document.getElementById('endBadge'),
+        endTitle: document.getElementById('endTitle'),
+        endStats: document.getElementById('endStats'),
+        wave: document.getElementById('hudWave'),
+        score: document.getElementById('hudScore'),
+        left: document.getElementById('hudLeft'),
+        time: document.getElementById('hudTime'),
+        toast: document.getElementById('toast'),
+        btnStart: document.getElementById('btnStart'),
+        btnAgain: document.getElementById('btnAgain'),
+        btnSound: document.getElementById('btnSound'),
+        btnRestart: document.getElementById('btnRestart'),
+        btnBoost: document.getElementById('btnBoost'),
+        btnDive: document.getElementById('btnDive'),
+        stickZone: document.getElementById('stickZone'),
+        stickKnob: document.getElementById('stickKnob'),
+      };
+
+      // --- Retina canvas ---
+      let viewW = 1280, viewH = 720, dpr = 1;
+      function resize() {
+        dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+        viewW = window.innerWidth;
+        viewH = window.innerHeight;
+        canvas.width = Math.floor(viewW * dpr);
+        canvas.height = Math.floor(viewH * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+      window.addEventListener('resize', resize);
+      resize();
+
+      // --- Web Audio: Menu music + FPV motor + explosions ---
+      const audio = {
+        ctx: null,
+        master: null,
+        motorOsc: null,
+        motorSub: null,
+        motorGain: null,
+        musicTimer: null,
+        muted: false,
+        mode: 'menu',
+
+        init() {
+          if (this.ctx) {
+            if (this.ctx.state === 'suspended') this.ctx.resume();
+            return;
+          }
+          const AC = window.AudioContext || window.webkitAudioContext;
+          this.ctx = new AC();
+          this.master = this.ctx.createGain();
+          this.master.gain.value = this.muted ? 0 : 0.45;
+          this.master.connect(this.ctx.destination);
+
+          // FPV motor synth
+          this.motorGain = this.ctx.createGain();
+          this.motorGain.gain.value = 0.0001;
+
+          const filter = this.ctx.createBiquadFilter();
+          filter.type = 'bandpass';
+          filter.frequency.value = 420;
+          filter.Q.value = 2.2;
+
+          this.motorOsc = this.ctx.createOscillator();
+          this.motorOsc.type = 'sawtooth';
+          this.motorOsc.frequency.value = 140;
+
+          this.motorSub = this.ctx.createOscillator();
+          this.motorSub.type = 'triangle';
+          this.motorSub.frequency.value = 70;
+
+          this.motorOsc.connect(filter);
+          this.motorSub.connect(filter);
+          filter.connect(this.motorGain);
+          this.motorGain.connect(this.master);
+
+          this.motorOsc.start();
+          this.motorSub.start();
+
+          this.startMusicLoop();
+        },
+
+        setMuted(m) {
+          this.muted = m;
+          ui.btnSound.textContent = m ? 'ЗВУК: ВЫКЛ' : 'ЗВУК: ВКЛ';
+          if (this.master && this.ctx) {
+            this.master.gain.setTargetAtTime(m ? 0 : 0.45, this.ctx.currentTime, 0.04);
+          }
+        },
+
+        startMusicLoop() {
+          if (this.musicTimer) clearInterval(this.musicTimer);
+          const bassNotes = [55, 55, 65.41, 73.42, 55, 82.41, 73.42, 65.41];
+          let step = 0;
+          this.musicTimer = setInterval(() => {
+            if (!this.ctx || this.muted || this.mode !== 'menu') return;
+            const now = this.ctx.currentTime;
+            const freq = bassNotes[step % bassNotes.length];
+            const osc = this.ctx.createOscillator();
+            const g = this.ctx.createGain();
+            osc.type = 'sawtooth';
+            osc.frequency.setValueAtTime(freq, now);
+            const flt = this.ctx.createBiquadFilter();
+            flt.type = 'lowpass';
+            flt.frequency.setValueAtTime(480, now);
+            flt.frequency.exponentialRampToValueAtTime(120, now + 0.28);
+
+            g.gain.setValueAtTime(0.001, now);
+            g.gain.linearRampToValueAtTime(0.18, now + 0.02);
+            g.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+
+            osc.connect(flt);
+            flt.connect(g);
+            g.connect(this.master);
+            osc.start(now);
+            osc.stop(now + 0.32);
+
+            if (step % 2 === 0) {
+              const arp = this.ctx.createOscillator();
+              const ag = this.ctx.createGain();
+              arp.type = 'square';
+              arp.frequency.setValueAtTime(freq * 4, now);
+              ag.gain.setValueAtTime(0.04, now);
+              ag.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+              arp.connect(ag);
+              ag.connect(this.master);
+              arp.start(now);
+              arp.stop(now + 0.14);
+            }
+            step++;
+          }, 260);
+        },
+
+        updateMotor(speedNorm, diving, active) {
+          if (!this.ctx || this.muted) return;
+          const now = this.ctx.currentTime;
+          if (!active) {
+            this.motorGain.gain.setTargetAtTime(0.0001, now, 0.08);
+            return;
+          }
+          const base = 135 + speedNorm * 240 + (diving ? 120 : 0);
+          this.motorOsc.frequency.setTargetAtTime(base, now, 0.05);
+          this.motorSub.frequency.setTargetAtTime(base * 0.5, now, 0.05);
+          this.motorGain.gain.setTargetAtTime(0.12 + speedNorm * 0.12, now, 0.05);
+        },
+
+        playExplosion(big = false) {
+          if (!this.ctx || this.muted) return;
+          const now = this.ctx.currentTime;
+          const dur = big ? 0.75 : 0.42;
+          const len = Math.floor(this.ctx.sampleRate * dur);
+          const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+          const data = buf.getChannelData(0);
+          for (let i = 0; i < len; i++) {
+            data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, big ? 1.4 : 2.0);
+          }
+          const src = this.ctx.createBufferSource();
+          src.buffer = buf;
+
+          const flt = this.ctx.createBiquadFilter();
+          flt.type = 'lowpass';
+          flt.frequency.setValueAtTime(big ? 620 : 950, now);
+          flt.frequency.exponentialRampToValueAtTime(65, now + dur);
+
+          const g = this.ctx.createGain();
+          g.gain.setValueAtTime(big ? 0.75 : 0.45, now);
+          g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+          src.connect(flt);
+          flt.connect(g);
+          g.connect(this.master);
+          src.start(now);
+        },
+
+        playShot() {
+          if (!this.ctx || this.muted) return;
+          const now = this.ctx.currentTime;
+          const osc = this.ctx.createOscillator();
+          const g = this.ctx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(220, now);
+          osc.frequency.exponentialRampToValueAtTime(55, now + 0.18);
+          g.gain.setValueAtTime(0.16, now);
+          g.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+          osc.connect(g);
+          g.connect(this.master);
+          osc.start(now);
+          osc.stop(now + 0.22);
+        }
+      };
+
+      ui.btnSound.addEventListener('click', () => {
+        audio.init();
+        audio.setMuted(!audio.muted);
+      });
+
+      // --- Controls (Touch stick + Keyboard) ---
+      const input = { sx: 0, sy: 0, boost: false, dive: false, keys: {} };
+      let stickPointerId = null;
+
+      function setKnob(dx, dy) {
+        const maxR = 46;
+        const len = Math.hypot(dx, dy);
+        if (len > maxR) {
+          dx = (dx / len) * maxR;
+          dy = (dy / len) * maxR;
+        }
+        ui.stickKnob.style.transform = `translate(${dx}px, ${dy}px)`;
+        input.sx = dx / maxR;
+        input.sy = dy / maxR;
+      }
+
+      ui.stickZone.addEventListener('pointerdown', (e) => {
+        audio.init();
+        stickPointerId = e.pointerId;
+        ui.stickZone.setPointerCapture(e.pointerId);
+        const r = ui.stickZone.getBoundingClientRect();
+        setKnob(e.clientX - (r.left + r.width / 2), e.clientY - (r.top + r.height / 2));
+      });
+      ui.stickZone.addEventListener('pointermove', (e) => {
+        if (e.pointerId !== stickPointerId) return;
+        const r = ui.stickZone.getBoundingClientRect();
+        setKnob(e.clientX - (r.left + r.width / 2), e.clientY - (r.top + r.height / 2));
+      });
+      const releaseStick = (e) => {
+        if (e.pointerId === stickPointerId) {
+          stickPointerId = null;
+          setKnob(0, 0);
+        }
+      };
+      ui.stickZone.addEventListener('pointerup', releaseStick);
+      ui.stickZone.addEventListener('pointercancel', releaseStick);
+
+      const bindHold = (el, key) => {
+        el.addEventListener('pointerdown', (e) => {
+          e.preventDefault();
+          audio.init();
+          input[key] = true;
+          el.classList.add('active');
+        });
+        const off = () => { input[key] = false; el.classList.remove('active'); };
+        el.addEventListener('pointerup', off);
+        el.addEventListener('pointercancel', off);
+        el.addEventListener('pointerleave', off);
+      };
+      bindHold(ui.btnBoost, 'boost');
+      bindHold(ui.btnDive, 'dive');
+
+      window.addEventListener('keydown', (e) => { input.keys[e.code] = true; });
+      window.addEventListener('keyup', (e) => { input.keys[e.code] = false; });
+
+      // --- World & Game state ---
+      const WORLD_W = 2800, WORLD_H = 1900;
+      let state = null;
+
+      function showToast(text) {
+        ui.toast.textContent = text;
+        ui.toast.classList.add('show');
+        clearTimeout(showToast._t);
+        showToast._t = setTimeout(() => ui.toast.classList.remove('show'), 1800);
+      }
+
+      function spawnWave(wave) {
+        const targets = [];
+        const addTarget = (type) => {
+          const x = 220 + Math.random() * (WORLD_W - 440);
+          const y = 220 + Math.random() * (WORLD_H - 440);
+          const angle = Math.random() * Math.PI * 2;
+          if (type === 'tank') targets.push({ type, x, y, vx: Math.cos(angle)*38, vy: Math.sin(angle)*38, r: 28, hp: 2, pts: 250, cd: 3 });
+          else if (type === 'arty') targets.push({ type, x, y, vx: 0, vy: 0, r: 26, hp: 1, pts: 200, cd: 2.5 + Math.random()*2.5 });
+          else if (type === 'trench') targets.push({ type, x, y, vx: 0, vy: 0, r: 32, hp: 1, pts: 150, cd: 99 });
+          else targets.push({ type, x, y, vx: Math.cos(angle)*54, vy: Math.sin(angle)*54, r: 13, hp: 1, pts: 100, cd: 4 + Math.random()*3 });
+        };
+        const tanks = 2 + wave;
+        const arty = 2 + wave;
+        const trenches = 3 + wave;
+        const soldiers = 4 + wave * 2;
+        for (let i = 0; i < tanks; i++) addTarget('tank');
+        for (let i = 0; i < arty; i++) addTarget('arty');
+        for (let i = 0; i < trenches; i++) addTarget('trench');
+        for (let i = 0; i < soldiers; i++) addTarget('soldier');
+        return targets;
+      }
+
+      function resetGame() {
+        state = {
+          running: true,
+          wave: 1,
+          score: 0,
+          kills: 0,
+          time: 85,
+          shake: 0,
+          drone: {
+            x: WORLD_W * 0.5,
+            y: WORLD_H * 0.5,
+            vx: 0,
+            vy: 0,
+            angle: -Math.PI / 2,
+            alt: 1.0,       // 1.0 = cruise, 0.25 = dive
+            energy: 100,
+            bank: 0
+          },
+          targets: spawnWave(1),
+          shells: [],
+          particles: [],
+          decals: []
+        };
+        ui.menu.classList.add('hidden');
+        ui.end.classList.add('hidden');
+        audio.mode = 'game';
+        showToast('ВОЛНА 1 — ЦЕЛИ ОБНАРУЖЕНЫ');
+      }
+
+      ui.btnStart.addEventListener('click', () => { audio.init(); resetGame(); });
+      ui.btnAgain.addEventListener('click', () => { audio.init(); resetGame(); });
+      ui.btnRestart.addEventListener('click', () => { audio.init(); resetGame(); });
+
+      function addExplosion(x, y, big) {
+        audio.playExplosion(big);
+        state.shake = Math.max(state.shake, big ? 18 : 10);
+        const count = big ? 38 : 20;
+        for (let i = 0; i < count; i++) {
+          const a = Math.random() * Math.PI * 2;
+          const sp = (big ? 90 : 50) + Math.random() * (big ? 260 : 140);
+          state.particles.push({
+            x, y,
+            vx: Math.cos(a) * sp,
+            vy: Math.sin(a) * sp,
+            life: 0.4 + Math.random() * (big ? 0.65 : 0.35),
+            maxLife: 1.0,
+            r: (big ? 5 : 3) + Math.random() * (big ? 10 : 5),
+            color: i % 3 === 0 ? '#ffbe0b' : (i % 2 === 0 ? '#fb5607' : '#3a4046')
+          });
+        }
+        state.decals.push({ x, y, r: big ? 36 : 20, alpha: 0.55 });
+        if (state.decals.length > 90) state.decals.shift();
+      }
+
+      function finishGame(win) {
+        state.running = false;
+        audio.mode = 'menu';
+        audio.updateMotor(0, false, false);
+        ui.endBadge.textContent = win ? 'СЕКТОР ЗАЧИЩЕН' : 'ВРЕМЯ ВЫШЛО';
+        ui.endTitle.textContent = win ? 'ПОБЕДА' : 'ВЫЛЕТ ЗАВЕРШЁН';
+        ui.endStats.textContent = `Очки: ${state.score} · Уничтожено: ${state.kills} · Волн: ${state.wave}`;
+        ui.end.classList.remove('hidden');
+      }
+
+      // --- Main loop ---
+      let lastT = performance.now();
+      function loop(now) {
+        const dt = Math.min((now - lastT) / 1000, 0.05);
+        lastT = now;
+
+        if (state && state.running) update(dt);
+        render(now / 1000);
+
+        requestAnimationFrame(loop);
+      }
+
+      function update(dt) {
+        const d = state.drone;
+        state.time -= dt;
+        if (state.time <= 0) {
+          state.time = 0;
+          finishGame(false);
+          return;
+        }
+
+        let kx = input.sx, ky = input.sy;
+        if (input.keys['KeyA'] || input.keys['ArrowLeft']) kx -= 1;
+        if (input.keys['KeyD'] || input.keys['ArrowRight']) kx += 1;
+        if (input.keys['KeyW'] || input.keys['ArrowUp']) ky -= 1;
+        if (input.keys['KeyS'] || input.keys['ArrowDown']) ky += 1;
+        const mag = Math.hypot(kx, ky);
+        if (mag > 1) { kx /= mag; ky /= mag; }
+
+        const wantBoost = (input.boost || input.keys['ShiftLeft'] || input.keys['ShiftRight']) && d.energy > 6;
+        const wantDive = input.dive || input.keys['Space'];
+
+        if (wantBoost) {
+          d.energy = Math.max(0, d.energy - 36 * dt);
+        } else {
+          d.energy = Math.min(100, d.energy + 18 * dt);
+        }
+
+        // Agile FPV handling
+        if (mag > 0.08) {
+          const targetAngle = Math.atan2(ky, kx);
+          let diff = targetAngle - d.angle;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          const turnRate = wantBoost ? 7.8 : 5.6;
+          d.angle += diff * Math.min(1, turnRate * dt);
+          d.bank += (diff * 0.55 - d.bank) * Math.min(1, 10 * dt);
+        } else {
+          d.bank *= Math.pow(0.08, dt);
+        }
+
+        const speed = (wantBoost ? 590 : 340) * (0.55 + mag * 0.55) * (wantDive ? 1.25 : 1);
+        d.vx += (Math.cos(d.angle) * speed - d.vx) * Math.min(1, 6.2 * dt);
+        d.vy += (Math.sin(d.angle) * speed - d.vy) * Math.min(1, 6.2 * dt);
+        d.x = Math.max(60, Math.min(WORLD_W - 60, d.x + d.vx * dt));
+        d.y = Math.max(60, Math.min(WORLD_H - 60, d.y + d.vy * dt));
+
+        const targetAlt = wantDive ? 0.22 : 1.0;
+        d.alt += (targetAlt - d.alt) * Math.min(1, 7.5 * dt);
+
+        const speedNorm = Math.min(1, Math.hypot(d.vx, d.vy) / 560);
+        audio.updateMotor(speedNorm, wantDive, true);
+
+        // Targets & artillery fire
+        for (const t of state.targets) {
+          if (t.type === 'tank' || t.type === 'soldier') {
+            t.x += t.vx * dt;
+            t.y += t.vy * dt;
+            if (t.x < 140 || t.x > WORLD_W - 140) t.vx *= -1;
+            if (t.y < 140 || t.y > WORLD_H - 140) t.vy *= -1;
+          }
+          if (t.type === 'arty' || t.type === 'tank') {
+            t.cd -= dt;
+            if (t.cd <= 0) {
+              t.cd = t.type === 'arty' ? 4.2 + Math.random() * 2.5 : 6.5;
+              const spread = 160;
+              const tx = d.x + (Math.random() - 0.5) * spread * 2;
+              const ty = d.y + (Math.random() - 0.5) * spread * 2;
+              state.shells.push({ x: t.x, y: t.y, tx, ty, t: 0, dur: 1.55 });
+              audio.playShot();
+            }
+          }
+        }
+
+        // Artillery shells
+        for (let i = state.shells.length - 1; i >= 0; i--) {
+          const s = state.shells[i];
+          s.t += dt / s.dur;
+          if (s.t >= 1) {
+            addExplosion(s.tx, s.ty, false);
+            if (Math.hypot(d.x - s.tx, d.y - s.ty) < 52 && d.alt < 0.65) {
+              state.score = Math.max(0, state.score - 50);
+              showToast('ПОПАДАНИЕ АРТЫ -50');
+            }
+            state.shells.splice(i, 1);
+          }
+        }
+
+        // Strike check on dive
+        if (wantDive && d.alt < 0.42) {
+          for (let i = state.targets.length - 1; i >= 0; i--) {
+            const t = state.targets[i];
+            if (Math.hypot(d.x - t.x, d.y - t.y) < t.r + 22) {
+              t.hp -= 1;
+              if (t.hp <= 0) {
+                addExplosion(t.x, t.y, t.type === 'tank' || t.type === 'arty');
+                state.score += t.pts;
+                state.kills += 1;
+                showToast(`+${t.pts} ${t.type.toUpperCase()}`);
+                state.targets.splice(i, 1);
+              } else {
+                addExplosion(t.x, t.y, false);
+                showToast('БРОНЯ ПРОБИТА');
+              }
+              d.alt = 1.0;
+              d.vx *= -0.35;
+              d.vy *= -0.35;
+              break;
+            }
+          }
+        }
+
+        // Particles
+        for (let i = state.particles.length - 1; i >= 0; i--) {
+          const p = state.particles[i];
+          p.x += p.vx * dt;
+          p.y += p.vy * dt;
+          p.vx *= Math.pow(0.25, dt);
+          p.vy *= Math.pow(0.25, dt);
+          p.life -= dt;
+          if (p.life <= 0) state.particles.splice(i, 1);
+        }
+
+        // Wave progression
+        if (state.targets.length === 0) {
+          if (state.wave >= 3) {
+            finishGame(true);
+            return;
+          }
+          state.wave += 1;
+          state.time += 35;
+          state.targets = spawnWave(state.wave);
+          showToast(`ВОЛНА ${state.wave} — +35s`);
+        }
+
+        state.shake = Math.max(0, state.shake - 35 * dt);
+
+        ui.wave.textContent = state.wave;
+        ui.score.textContent = state.score;
+        ui.left.textContent = state.targets.length;
+        ui.time.textContent = Math.ceil(state.time);
+      }
+
+      function render(t) {
+        ctx.fillStyle = '#1b241d';
+        ctx.fillRect(0, 0, viewW, viewH);
+
+        if (!state) return;
+        const d = state.drone;
+        const sx = (Math.random() - 0.5) * state.shake;
+        const sy = (Math.random() - 0.5) * state.shake;
+        const camX = d.x - viewW * 0.5 + sx;
+        const camY = d.y - viewH * 0.5 + sy;
+
+        ctx.save();
+        ctx.translate(-camX, -camY);
+
+        // Ground grid & roads
+        ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+        ctx.lineWidth = 1;
+        for (let x = 0; x <= WORLD_W; x += 140) {
+          ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, WORLD_H); ctx.stroke();
+        }
+        for (let y = 0; y <= WORLD_H; y += 140) {
+          ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(WORLD_W, y); ctx.stroke();
+        }
+
+        ctx.fillStyle = '#2d3336';
+        ctx.fillRect(0, WORLD_H * 0.5 - 45, WORLD_W, 90);
+        ctx.fillRect(WORLD_W * 0.5 - 45, 0, 90, WORLD_H);
+
+        // Decals
+        for (const dc of state.decals) {
+          ctx.fillStyle = `rgba(18, 18, 18, ${dc.alpha})`;
+          ctx.beginPath(); ctx.arc(dc.x, dc.y, dc.r, 0, Math.PI * 2); ctx.fill();
+        }
+
+        // Targets
+        for (const tg of state.targets) {
+          ctx.save();
+          ctx.translate(tg.x, tg.y);
+          if (tg.type === 'trench') {
+            ctx.fillStyle = '#5c4b37';
+            ctx.fillRect(-34, -14, 68, 28);
+            ctx.strokeStyle = '#9c8363';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(-34, -14, 68, 28);
+          } else if (tg.type === 'arty') {
+            ctx.fillStyle = '#4e5d46';
+            ctx.beginPath(); ctx.arc(0, 0, 22, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = '#a3b18a';
+            ctx.fillRect(0, -4, 34, 8);
+          } else if (tg.type === 'tank') {
+            ctx.rotate(Math.atan2(tg.vy, tg.vx));
+            ctx.fillStyle = '#3b4d3b';
+            ctx.fillRect(-28, -17, 56, 34);
+            ctx.fillStyle = '#546b54';
+            ctx.fillRect(-12, -11, 26, 22);
+            ctx.fillStyle = '#8fa68f';
+            ctx.fillRect(8, -3.5, 28, 7);
+          } else {
+            ctx.fillStyle = '#ff6b6b';
+            ctx.beginPath(); ctx.arc(0, 0, 9, 0, Math.PI * 2); ctx.fill();
+          }
+          ctx.restore();
+        }
+
+        // Artillery warnings & shells
+        for (const s of state.shells) {
+          ctx.strokeStyle = 'rgba(255, 89, 94, 0.75)';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(s.tx, s.ty, 28 * (1 - s.t * 0.4), 0, Math.PI * 2);
+          ctx.stroke();
+
+          const cx = s.x + (s.tx - s.x) * s.t;
+          const cy = s.y + (s.ty - s.y) * s.t;
+          ctx.fillStyle = '#ffbe0b';
+          ctx.beginPath(); ctx.arc(cx, cy, 5, 0, Math.PI * 2); ctx.fill();
+        }
+
+        // Particles
+        for (const p of state.particles) {
+          ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
+          ctx.fillStyle = p.color;
+          ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+
+        // Drone
+        ctx.save();
+        ctx.translate(d.x, d.y);
+        const scale = 0.8 + d.alt * 0.45;
+        ctx.scale(scale, scale);
+        ctx.rotate(d.angle + d.bank * 0.25);
+        ctx.strokeStyle = '#6ef3a5';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(-18, -18); ctx.lineTo(18, 18);
+        ctx.moveTo(18, -18); ctx.lineTo(-18, 18);
+        ctx.stroke();
+        ctx.fillStyle = '#111820';
+        ctx.fillRect(-9, -9, 18, 18);
+        const propR = 7 + Math.sin(t * 45) * 2;
+        ctx.fillStyle = 'rgba(255,255,255,0.45)';
+        for (const [px, py] of [[-18,-18],[18,-18],[-18,18],[18,18]]) {
+          ctx.beginPath(); ctx.arc(px, py, propR, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.restore();
+
+        ctx.restore();
+
+        // FPV reticle & energy bar
+        ctx.strokeStyle = 'rgba(110, 243, 165, 0.55)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(viewW * 0.5, viewH * 0.5, 24, 0, Math.PI * 2);
+        ctx.stroke();
+
+        const barW = 140;
+        ctx.fillStyle = 'rgba(0,0,0,0.45)';
+        ctx.fillRect(viewW * 0.5 - barW * 0.5, viewH - 28, barW, 8);
+        ctx.fillStyle = d.energy > 25 ? '#4cc9f0' : '#ff595e';
+        ctx.fillRect(viewW * 0.5 - barW * 0.5, viewH - 28, barW * (d.energy / 100), 8);
+      }
+
+      requestAnimationFrame(loop);
+    })();
+  </script>
+</body>
+</html>
