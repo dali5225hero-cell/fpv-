@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>FPV Strike — Analog 5.8GHz</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; user-select: none; -webkit-user-select: none; touch-action: none; }
+  body { background: #0a0a0c; overflow: hidden; font-family: 'Courier New', monospace; color: #e8e8e8; }
+  canvas { display: block; width: 100vw; height: 100vh; filter: blur(1.1px) contrast(1.08) saturate(0.75); }
+  #overlay {
+    position: fixed; inset: 0; pointer-events: none;
+    background:
+      repeating-linear-gradient(0deg, rgba(0,0,0,0.18) 0px, rgba(0,0,0,0.18) 1px, transparent 1px, transparent 3px),
+      radial-gradient(circle, transparent 48%, rgba(0,0,0,0.68) 100%);
+  }
+  #ui { position: fixed; inset: 0; pointer-events: none; }
+  .btn-start {
+    pointer-events: auto; position: absolute; left: 50%; top: 55%; transform: translate(-50%, -50%);
+    padding: 14px 32px; background: rgba(25, 28, 22, 0.85); color: #b8ff9a; border: 2px solid #b8ff9a;
+    font-family: inherit; font-size: 18px; font-weight: bold; letter-spacing: 2px; cursor: pointer;
+  }
+  #title {
+    position: absolute; left: 50%; top: 38%; transform: translate(-50%, -50%);
+    text-align: center; text-shadow: 2px 0 rgba(255,0,0,0.5), -2px 0 rgba(0,255,255,0.5);
+  }
+  #title h1 { font-size: 28px; letter-spacing: 3px; margin-bottom: 8px; }
+  #title p { font-size: 13px; color: #c9d1c2; }
+  #boostBtn {
+    pointer-events: auto; position: fixed; right: 24px; bottom: 28px;
+    width: 82px; height: 82px; border-radius: 50%;
+    border: 2px solid rgba(255, 190, 80, 0.7); background: rgba(255, 120, 20, 0.18);
+    color: #ffd080; font-family: inherit; font-weight: bold; font-size: 13px;
+    display: none; align-items: center; justify-content: center;
+  }
+  #boostBtn.active { background: rgba(255, 120, 20, 0.55); border-color: #fff; }
+  #stickZone {
+    pointer-events: auto; position: fixed; left: 16px; bottom: 16px;
+    width: 150px; height: 150px; border-radius: 50%;
+    border: 1px dashed rgba(255,255,255,0.28); display: none;
+  }
+  #stickKnob {
+    position: absolute; left: 50%; top: 50%; width: 46px; height: 46px;
+    margin: -23px 0 0 -23px; border-radius: 50%;
+    background: rgba(255,255,255,0.25); border: 1px solid rgba(255,255,255,0.55);
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="overlay"></div>
+<div id="ui">
+  <div id="title">
+    <h1>FPV // 5.8 GHz</h1>
+    <p>WASD / Стрілки — політ • Shift — форсаж<br>Телефон: стік зліва + BOOST справа</p>
+  </div>
+  <button class="btn-start" id="startBtn">ЗАПУСК</button>
+  <div id="stickZone"><div id="stickKnob"></div></div>
+  <div id="boostBtn">BOOST</div>
+</div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const startBtn = document.getElementById('startBtn');
+const titleEl = document.getElementById('title');
+const boostBtn = document.getElementById('boostBtn');
+const stickZone = document.getElementById('stickZone');
+const stickKnob = document.getElementById('stickKnob');
+
+let W, H;
+function resize() { W = canvas.width = window.innerWidth; H = canvas.height = window.innerHeight; }
+window.addEventListener('resize', resize);
+resize();
+
+let state = 'menu'; // menu, play, hit, fail
+let x = 0, y = 1.6, z = 0; // drone pos
+let vx = 0, vy = 0, speed = 26, roll = 0;
+let battery = 100, dist = 1200, time = 0;
+let boosting = false, jamLevel = 0;
+let objects = [];
+let target = { x: 0, z: 1200, hitRadius: 12 };
+const keys = {};
+
+// Input
+window.addEventListener('keydown', e => keys[e.code] = true);
+window.addEventListener('keyup', e => keys[e.code] = false);
+
+let stick = { active: false, dx: 0, dy: 0, id: null, cx: 0, cy: 0 };
+stickZone.addEventListener('touchstart', e => {
+  const t = e.changedTouches[0];
+  const r = stickZone.getBoundingClientRect();
+  stick.active = true; stick.id = t.identifier;
+  stick.cx = r.left + r.width / 2; stick.cy = r.top + r.height / 2;
+  updateStick(t.clientX, t.clientY);
+});
+window.addEventListener('touchmove', e => {
+  if (!stick.active) return;
+  for (let t of e.changedTouches) {
+    if (t.identifier === stick.id) updateStick(t.clientX, t.clientY);
+  }
+}, { passive: false });
+window.addEventListener('touchend', e => {
+  for (let t of e.changedTouches) {
+    if (t.identifier === stick.id) {
+      stick.active = false; stick.dx = 0; stick.dy = 0;
+      stickKnob.style.transform = 'translate(0,0)';
+    }
+  }
+});
+function updateStick(tx, ty) {
+  const maxR = 52;
+  let dx = tx - stick.cx, dy = ty - stick.cy;
+  const d = Math.hypot(dx, dy);
+  if (d > maxR) { dx = dx / d * maxR; dy = dy / d * maxR; }
+  stick.dx = dx / maxR; stick.dy = dy / maxR;
+  stickKnob.style.transform = `translate(${dx}px, ${dy}px)`;
+}
+
+boostBtn.addEventListener('touchstart', e => { e.preventDefault(); boosting = true; boostBtn.classList.add('active'); });
+boostBtn.addEventListener('touchend', e => { e.preventDefault(); boosting = false; boostBtn.classList.remove('active'); });
+
+function initGame() {
+  x = 0; y = 2.0; z = 0; vx = 0; vy = 0; speed = 28; roll = 0;
+  battery = 100; dist = 1200; time = 0; jamLevel = 0;
+  target = { x: (Math.random() - 0.5) * 40, z: 1200, hitRadius: 11 };
+  objects = [];
+  for (let i = 60; i < 1180; i += 28) {
+    // Посадки зліва і справа
+    objects.push({ type: 'tree', x: -16 - Math.random() * 25, z: i, h: 6 + Math.random() * 7, w: 4 + Math.random() * 4 });
+    objects.push({ type: 'tree', x: 16 + Math.random() * 25, z: i, h: 6 + Math.random() * 7, w: 4 + Math.random() * 4 });
+    if (Math.random() < 0.25) {
+      objects.push({ type: 'pole', x: (Math.random() < 0.5 ? -9 : 9), z: i, h: 9, w: 0.7 });
+    }
+    if (Math.random() < 0.14) {
+      objects.push({ type: 'tree', x: (Math.random() - 0.5) * 18, z: i, h: 5 + Math.random() * 5, w: 3.5 });
+    }
+  }
+  state = 'play';
+  startBtn.style.display = 'none';
+  titleEl.style.display = 'none';
+  if ('ontouchstart' in window) {
+    stickZone.style.display = 'block';
+    boostBtn.style.display = 'flex';
+  }
+}
+
+startBtn.addEventListener('click', initGame);
+
+function project(px, py, pz) {
+  const dz = pz - z;
+  if (dz <= 1) return null;
+  const f = H * 0.72;
+  const sx = W / 2 + (px - x) * f / dz;
+  const sy = H / 2 - (py - y) * f / dz;
+  return { sx, sy, s: f / dz, dz };
+}
+
+function drawWorld() {
+  // Небо + сутінки (аналогове мило)
+  const gradSky = ctx.createLinearGradient(0, -H, 0, H);
+  gradSky.addColorStop(0, '#14191e');
+  gradSky.addColorStop(0.5, '#3d433b');
+  gradSky.addColorStop(0.505, '#2b3022');
+  gradSky.addColorStop(1, '#151811');
+
+  ctx.save();
+  ctx.translate(W / 2, H / 2);
+  ctx.rotate(roll);
+  ctx.fillStyle = gradSky;
+  ctx.fillRect(-W, -H, W * 2, H * 2);
+
+  // Дорога (перспектива)
+  ctx.fillStyle = '#33342c';
+  ctx.beginPath();
+  ctx.moveTo(-W * 0.6, H);
+  ctx.lineTo(W * 0.6, H);
+  ctx.lineTo(14, 0);
+  ctx.lineTo(-14, 0);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  // Об'єкти (сортування за дальністю)
+  objects.sort((a, b) => b.z - a.z);
+  for (let o of objects) {
+    if (o.z < z || o.z > z + 260) continue;
+    const p = project(o.x, 0, o.z);
+    if (!p) continue;
+    const hw = o.w * p.s * 0.5;
+    const hh = o.h * p.s;
+    const alpha = Math.max(0, Math.min(1, 1 - p.dz / 260));
+    ctx.save();
+    ctx.translate(W / 2, H / 2);
+    ctx.rotate(roll);
+    ctx.translate(-W / 2, -H / 2);
+    ctx.globalAlpha = alpha;
+    if (o.type === 'tree') {
+      ctx.fillStyle = '#1b2416';
+      ctx.beginPath();
+      ctx.ellipse(p.sx, p.sy - hh * 0.55, hw * 1.15, hh * 0.55, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#221c15';
+      ctx.fillRect(p.sx - hw * 0.14, p.sy - hh * 0.3, hw * 0.28, hh * 0.3);
+    } else if (o.type === 'pole') {
+      ctx.fillStyle = '#2e2e2a';
+      ctx.fillRect(p.sx - hw, p.sy - hh, hw * 2, hh);
+      ctx.fillRect(p.sx - hw * 4, p.sy - hh * 0.92, hw * 8, hw * 0.9);
+    }
+    ctx.restore();
+  }
+
+  // Ціль (техніка в кінці коридору)
+  const tp = project(target.x, 0, target.z);
+  if (tp && tp.dz < 520) {
+    ctx.save();
+    ctx.translate(W / 2, H / 2);
+    ctx.rotate(roll);
+    ctx.translate(-W / 2, -H / 2);
+    const s = tp.s;
+    ctx.fillStyle = '#1a1f16';
+    ctx.fillRect(tp.sx - 4.5 * s, tp.sy - 2.6 * s, 9 * s, 2.6 * s);
+    ctx.fillStyle = '#ff6a1a';
+    ctx.beginPath();
+    ctx.arc(tp.sx, tp.sy - 1.3 * s, 1.2 * s, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+function drawAnalogNoise(intensity) {
+  // Сканлайни / сніг 5.8 GHz
+  const count = Math.floor(140 + intensity * 1100);
+  for (let i = 0; i < count; i++) {
+    const nx = Math.random() * W;
+    const ny = Math.random() * H;
+    const nw = 2 + Math.random() * (intensity > 0.3 ? 38 : 14);
+    const a = 0.08 + Math.random() * (0.18 + intensity * 0.45);
+    ctx.fillStyle = `rgba(220,225,215,${a})`;
+    ctx.fillRect(nx, ny, nw, 1.5);
+  }
+  // Плаваюча полоса зриву синхронізації
+  if (intensity > 0.2) {
+    const barY = (Math.random() * H);
+    ctx.fillStyle = `rgba(255,255,255,${intensity * 0.22})`;
+    ctx.fillRect(0, barY, W, 6 + Math.random() * 18);
+  }
+}
+
+function drawOSD() {
+  const volt = (12.6 + (battery / 100) * 4.2 - (boosting ? 0.5 : 0)).toFixed(1);
+  const rssi = Math.max(8, Math.floor(99 - jamLevel * 85 - (Math.random() * 4)));
+  ctx.font = 'bold 16px "Courier New", monospace';
+  ctx.fillStyle = 'rgba(245, 250, 235, 0.9)';
+  ctx.shadowColor = 'rgba(0,0,0,0.85)';
+  ctx.shadowBlur = 4;
+
+  // Верх
+  ctx.fillText(`RSSI ${rssi}%`, 18, 28);
+  ctx.fillText(`DST ${Math.max(0, Math.floor(dist))}m`, W / 2 - 42, 28);
+  ctx.fillText(`ALT ${y.toFixed(1)}m`, W - 110, 28);
+
+  // Низ
+  ctx.fillStyle = battery < 20 ? '#ff6b57' : 'rgba(245, 250, 235, 0.9)';
+  ctx.fillText(`${volt}V  ${Math.floor(battery)}%`, 18, H - 22);
+  ctx.fillStyle = 'rgba(245, 250, 235, 0.9)';
+  ctx.fillText(`${Math.floor(speed * 3.6)} KM/H`, W / 2 - 46, H - 22);
+  ctx.fillText(`T+${time.toFixed(1)}s`, W - 92, H - 22);
+
+  // Приціл
+  ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(W / 2 - 18, H / 2); ctx.lineTo(W / 2 - 6, H / 2);
+  ctx.moveTo(W / 2 + 6, H / 2);  ctx.lineTo(W / 2 + 18, H / 2);
+  ctx.moveTo(W / 2, H / 2 - 12); ctx.lineTo(W / 2, H / 2 - 4);
+  ctx.moveTo(W / 2, H / 2 + 4);  ctx.lineTo(W / 2, H / 2 + 12);
+  ctx.stroke();
+
+  if (jamLevel > 0.35) {
+    ctx.fillStyle = `rgba(255,80,60,${0.6 + Math.sin(time * 20) * 0.3})`;
+    ctx.font = 'bold 20px "Courier New", monospace';
+    ctx.fillText('! РЕБ / LOW SIGNAL !', W / 2 - 118, H * 0.25);
+  }
+  ctx.shadowBlur = 0;
+}
+
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+
+  if (state === 'play') {
+    time += dt;
+    let ix = stick.active ? stick.dx : (keys['KeyD'] || keys['ArrowRight'] ? 1 : 0) - (keys['KeyA'] || keys['ArrowLeft'] ? 1 : 0);
+    let iy = stick.active ? -stick.dy : (keys['KeyW'] || keys['ArrowUp'] ? 1 : 0) - (keys['KeyS'] || keys['ArrowDown'] ? 1 : 0);
+    const isBoost = boosting || keys['ShiftLeft'] || keys['Space'];
+
+    speed = isBoost ? 46 : 29;
+    vx += (ix * 22 - vx) * dt * 5;
+    vy += (iy * 9 - vy) * dt * 5;
+    roll += (-ix * 0.28 - roll) * dt * 6;
+
+    x += vx * dt;
+    y = Math.max(0.7, Math.min(12, y + vy * dt));
+    z += speed * dt;
+    dist = target.z - z;
+    battery -= (isBoost ? 3.8 : 1.7) * dt;
+
+    // Зона РЕБ біля цілі
+    jamLevel = dist < 320 ? Math.min(0.92, (320 - dist) / 320) : 0.06;
+
+    // Зіткнення з ціллю
+    if (dist <= 6 && Math.abs(x - target.x) < target.hitRadius) {
+      state = 'hit';
+      titleEl.innerHTML = '<h1>ВЛУЧАННЯ!</h1><p>Ціль знищено • ' + time.toFixed(1) + 'с</p>';
+      titleEl.style.display = 'block';
+      startBtn.innerText = 'ЩЕ РАЗ';
+      startBtn.style.display = 'block';
+    } else if (dist < -10 || battery <= 0) {
+      state = 'fail';
+      titleEl.innerHTML = '<h1>ВТРАТА СИГНАЛУ</h1><p>Спробуй зайти точніше</p>';
+      titleEl.style.display = 'block';
+      startBtn.innerText = 'ПОВТОРИТИ';
+      startBtn.style.display = 'block';
+    }
+  }
+
+  drawWorld();
+  drawAnalogNoise(state === 'play' ? jamLevel : 0.14);
+  if (state === 'play') drawOSD();
+
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
